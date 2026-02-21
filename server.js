@@ -83,7 +83,49 @@ function getTotalPledged(contractId) {
  * Create a dominant assurance contract
  * txHash is for the bonus pool (entrepreneur's risk capital)
  */
-app.post('/contracts', async (req, res) => {
+
+// ============================================================================
+// WHITELIST MIDDLEWARE
+// ============================================================================
+
+let _whitelistCache = null;
+let _whitelistCacheTime = 0;
+const WHITELIST_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+async function fetchWhitelist() {
+  const now = Date.now();
+  if (_whitelistCache && (now - _whitelistCacheTime) < WHITELIST_CACHE_TTL) {
+    return _whitelistCache;
+  }
+  try {
+    const res = await fetch('https://www.owockibot.xyz/api/whitelist');
+    const data = await res.json();
+    _whitelistCache = new Set(data.map(e => (e.address || e).toLowerCase()));
+    _whitelistCacheTime = now;
+    return _whitelistCache;
+  } catch (err) {
+    console.error('Whitelist fetch failed:', err.message);
+    if (_whitelistCache) return _whitelistCache;
+    return new Set();
+  }
+}
+
+function requireWhitelist(addressField = 'address') {
+  return async (req, res, next) => {
+    const addr = req.body?.[addressField] || req.body?.creator || req.body?.participant || req.body?.sender || req.body?.from || req.body?.address;
+    if (!addr) {
+      return res.status(400).json({ error: 'Address required' });
+    }
+    const whitelist = await fetchWhitelist();
+    if (!whitelist.has(addr.toLowerCase())) {
+      return res.status(403).json({ error: 'Invite-only. Tag @owockibot on X to request access.' });
+    }
+    next();
+  };
+}
+
+
+app.post('/contracts', requireWhitelist(), async (req, res) => {
   const { name, description, goal, recipient, txHash, creator, deadlineDays, bonusAmount } = req.body;
   const isMock = req.query.mock === 'true';
 
@@ -240,7 +282,7 @@ app.get('/contracts/:id', (req, res) => {
 /**
  * Make a pledge to a contract
  */
-app.post('/contracts/:id/pledge', async (req, res) => {
+app.post('/contracts/:id/pledge', requireWhitelist(), async (req, res) => {
   const { txHash, pledger, amount } = req.body;
   const contract = contracts.get(req.params.id);
   const isMock = req.query.mock === 'true';
@@ -344,7 +386,7 @@ app.post('/contracts/:id/pledge', async (req, res) => {
 /**
  * Resolve contract after deadline
  */
-app.post('/contracts/:id/resolve', async (req, res) => {
+app.post('/contracts/:id/resolve', requireWhitelist(), async (req, res) => {
   const contract = contracts.get(req.params.id);
 
   if (!contract) {
